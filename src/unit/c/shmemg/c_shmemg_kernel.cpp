@@ -35,8 +35,7 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
                          shmem_team_t team, shmem_ctx_t ctx, int target) {
   int id = threadIdx.x, next = (me + 1) % size, prev = me ? me - 1 : size - 1;
   unsigned error = 0;
-  if (shmemg_my_pe() != me || shmemg_n_pes() != size ||
-      shmemg_ptr(&s->flag, me) != &s->flag)
+  if (shmemg_my_pe() != me || shmemg_n_pes() != size)
     error |= 1;
   for (int i = id; i < bytes; i += threads)
     s->source[i] = pattern(me, i);
@@ -51,6 +50,9 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
   if (shmemg_sync_all_tg())
     error |= 2;
   auto *mapped = static_cast<const int *>(shmemg_ptr(&s->initial, shared_peer));
+  auto *self = static_cast<const int *>(shmemg_ptr(&s->initial, me));
+  if (!self || *self != me + 1)
+    error |= 1;
   if (!mapped || *mapped != shared_peer + 1)
     error |= 1;
   if (!id && shmemg_int_g(&s->initial, next) != next + 1)
@@ -153,11 +155,11 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
       error |= 256;
     if (shmemg_uint64_atomic_compare_swap(&s->bits, 5, 9, next) != 7)
       error |= 256;
-    if (shmemg_uint64_atomic_fetch_and(&s->bits, 3, next) != 7)
+    if (shmemg_uint64_atomic_fetch_and(&s->bits, 11, next) != 7)
       error |= 256;
-    if (shmemg_uint64_atomic_fetch_or(&s->bits, 8, next) != 3)
+    if (shmemg_uint64_atomic_fetch_or(&s->bits, 9, next) != 3)
       error |= 256;
-    if (shmemg_uint64_atomic_fetch_xor(&s->bits, 2, next) != 11)
+    if (shmemg_uint64_atomic_fetch_xor(&s->bits, 6, next) != 11)
       error |= 256;
     shmemg_int_atomic_swap_nbi(&s->old_value, &s->exchanged, -2, next);
     shmemg_quiet();
@@ -176,11 +178,12 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
   if (!id) {
     s->final_store = me + 1;
     if (shmemg_sync_all() || shmemg_int_g(&s->final_store, prev) != prev + 1)
-      error |= 512;
+      error |= 64;
   }
   __syncthreads();
+  if (shmemg_uint64_atomic_fetch(&s->bits, me) != 13)
+    error |= 256;
   if (shmemg_uint64_atomic_fetch(&s->counter, 0) != uint64_t(size) * threads ||
-      shmemg_uint64_atomic_fetch(&s->bits, me) != 9 ||
       shmemg_uint_atomic_fetch(&s->seen[id], me) != 1)
     error |= 512;
   for (int i = id; i < bytes; i += threads)

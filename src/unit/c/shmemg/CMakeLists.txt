@@ -34,7 +34,7 @@ if(SHMEMVV_GPU_KERNELS)
   target_compile_features(c_shmemg_kernel PRIVATE c_std_11)
   target_include_directories(c_shmemg_kernel PRIVATE "${SHMEMVV_SHMEM_INCLUDE_DIR}")
   target_compile_definitions(c_shmemg_kernel PRIVATE ${gpu_definitions})
-  target_link_libraries(c_shmemg_kernel PRIVATE ${SHMEMVV_SHMEM_LIBRARIES} "${gpu_library}")
+  target_link_libraries(c_shmemg_kernel PRIVATE ${SHMEMVV_SHMEM_LIBRARIES})
   set_target_properties(c_shmemg_kernel PROPERTIES
     ${SHMEMVV_GPU_RUNTIME}_STANDARD 17 ${SHMEMVV_GPU_RUNTIME}_STANDARD_REQUIRED YES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/shmemg")
