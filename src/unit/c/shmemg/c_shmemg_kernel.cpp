@@ -42,6 +42,8 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
   if (!id) {
     s->prior = UINT64_MAX;
     s->old_value = 17;
+    s->bits = 2;
+    s->exchanged = 7;
     s->signal = 11;
     s->additions = 5;
     s->initial = me + 1;
@@ -128,7 +130,15 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
   shmemg_int_wait_until_tg(&s->flag, SHMEM_CMP_GT, 0);
   if (shmemg_int_test_tg(&s->flag, SHMEM_CMP_EQ, prev + 1) != 1)
     error |= 128;
-  if (shmemg_int_test_tg(&s->flag, SHMEM_CMP_NE, prev + 1))
+  if (shmemg_int_test_tg(&s->flag, SHMEM_CMP_NE, 0) != 1)
+    error |= 128;
+  if (shmemg_int_test_tg(&s->flag, SHMEM_CMP_EQ, 0) != 0)
+    error |= 128;
+  if (shmemg_int_test_tg(&s->flag, SHMEM_CMP_NE, prev + 1) != 0)
+    error |= 128;
+  if (shmemg_int_test_tg(&s->flag, SHMEM_CMP_GE, prev + 1) != 1)
+    error |= 128;
+  if (shmemg_int_test_tg(&s->flag, SHMEM_CMP_GE, prev + 2) != 0)
     error |= 128;
   if (id < warpSize) {
     if (!id) {
@@ -136,9 +146,17 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
       shmemg_quiet();
     }
     shmemg_int_wait_until_htg(&s->group_flag, SHMEM_CMP_GE, prev + 1);
+    if (shmemg_int_test_htg(&s->group_flag, SHMEM_CMP_LE, prev + 2) != 1)
+      error |= 128;
+    if (shmemg_int_test_htg(&s->group_flag, SHMEM_CMP_LT, prev) != 0)
+      error |= 128;
     if (shmemg_int_test_htg(&s->group_flag, SHMEM_CMP_LE, prev + 1) != 1)
       error |= 128;
+    if (shmemg_int_test_htg(&s->group_flag, SHMEM_CMP_LE, prev) != 0)
+      error |= 128;
     if (shmemg_int_test_htg(&s->group_flag, SHMEM_CMP_LT, prev + 1) != 0)
+      error |= 128;
+    if (shmemg_int_test_htg(&s->group_flag, SHMEM_CMP_LT, prev + 2) != 1)
       error |= 128;
   }
   if (id == 0) {
@@ -146,11 +164,13 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
     shmemg_quiet();
     shmemg_int_wait_until(&s->thread_flag, SHMEM_CMP_NE, 0);
     if (shmemg_int_test(&s->thread_flag, SHMEM_CMP_EQ, prev + 1) != 1 ||
-        shmemg_int_test(&s->thread_flag, SHMEM_CMP_GT, prev + 1) != 0)
+        shmemg_int_test(&s->thread_flag, SHMEM_CMP_GT, prev + 1) != 0 ||
+        shmemg_int_test(&s->thread_flag, SHMEM_CMP_GT, prev) != 1 ||
+        shmemg_int_test(&s->thread_flag, SHMEM_CMP_GT, prev + 2) != 0)
       error |= 128;
-    shmemg_ctx_uint64_atomic_fetch_add_nbi(ctx, &s->prior, &s->bits, 5, target);
+    shmemg_ctx_uint64_atomic_fetch_add_nbi(ctx, &s->prior, &s->bits, 3, target);
     shmemg_ctx_quiet(ctx);
-    if (s->prior != 0 ||
+    if (s->prior != 2 ||
         shmemg_uint64_atomic_compare_swap(&s->bits, 5, 7, next) != 5)
       error |= 256;
     if (shmemg_uint64_atomic_compare_swap(&s->bits, 5, 9, next) != 7)
@@ -163,7 +183,7 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
       error |= 256;
     shmemg_int_atomic_swap_nbi(&s->old_value, &s->exchanged, -2, next);
     shmemg_quiet();
-    if (s->old_value != 0 || shmemg_int_atomic_fetch(&s->exchanged, next) != -2)
+    if (s->old_value != 7 || shmemg_int_atomic_fetch(&s->exchanged, next) != -2)
       error |= 256;
   }
   // A unique prior value must identify exactly one slot across the whole job.
@@ -183,7 +203,10 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
   __syncthreads();
   if (shmemg_uint64_atomic_fetch(&s->bits, me) != 13)
     error |= 256;
+  uint64_t expected = me == 0 ? uint64_t(size) * threads : 0;
   if (shmemg_uint64_atomic_fetch(&s->counter, 0) != uint64_t(size) * threads ||
+      shmemg_uint64_atomic_fetch(&s->counter, me) != expected ||
+      shmemg_uint64_atomic_fetch(&s->tickets, me) != expected ||
       shmemg_uint_atomic_fetch(&s->seen[id], me) != 1)
     error |= 512;
   for (int i = id; i < bytes; i += threads)
@@ -231,16 +254,17 @@ int main(int argc, char **argv) {
     return EXIT_FAILURE;
   }
   int me = shmem_my_pe(), size = shmem_n_pes();
-  check(size >= 2 && size < INT_MAX, "requires at least two PEs");
+  check(size >= 2 && size < INT_MAX,
+        "requires 2 to INT_MAX-1 PEs for comparison bounds");
   static int local_support, supported;
   local_support = (provided & SHMEM_DEVICE_KERNEL_INIT) != 0;
   shmem_sync_all();
   check(!shmem_int_min_reduce(SHMEM_TEAM_WORLD, &supported, &local_support, 1),
         "kernel capability agreement");
   if (!supported) {
-    if (!me)
-      fprintf(stderr, "%s: SHMEM_DEVICE_KERNEL_INIT not provided\n",
-              required ? "FAILED" : "SKIPPED");
+    if (!local_support)
+      fprintf(stderr, "%s: PE %d: SHMEM_DEVICE_KERNEL_INIT not provided\n",
+              required ? "FAILED" : "SKIPPED", me);
     shmem_finalize();
     return required ? EXIT_FAILURE : 77;
   }
