@@ -2,6 +2,7 @@
  * This test calls the host API only. It requires no GPU kernel compiler. */
 #include <shmem.h>
 #include <shmemg.h>
+#include "shmemvv.h"
 
 #include <limits.h>
 #include <stdint.h>
@@ -18,7 +19,6 @@
 #endif
 
 static int me, npes, next, prev;
-static int host_capability;
 
 static void check(int ok, const char *message) {
   if (!ok) {
@@ -88,11 +88,17 @@ static void transfers(void) {
   check(host && device && local, "RMA allocation");
   shmem_ctx_t ctx = SHMEM_CTX_DEFAULT;
   int status = shmem_ctx_create(0, &ctx);
-  check((status != 0) == (ctx == SHMEM_CTX_INVALID), "context status/handle");
+  check((status != 0) == (ctx == SHMEM_CTX_INVALID) && ctx != SHMEM_CTX_DEFAULT,
+        "context status/handle");
   if (status) {
     fprintf(stderr, "SKIPPED: PE %d extra context unavailable; using default\n",
             me);
     ctx = SHMEM_CTX_DEFAULT;
+  } else {
+    shmem_team_t associated = SHMEM_TEAM_INVALID;
+    check(!shmem_ctx_get_team(ctx, &associated) &&
+              associated == SHMEM_TEAM_WORLD,
+          "context belongs to the wrong team");
   }
   for (size_t i = 0; i < bytes; i++)
     host[i] = (unsigned char)(me + 3 * i + (i >> 16));
@@ -231,10 +237,10 @@ static void ordering(void) {
           "SET did not replace the signal");
     download(copy, device + bytes, bytes);
     check_payload(copy, 202, "host signal preceded GPU payload");
-    check(shmem_signal_wait_until(signal, SHMEM_CMP_NE, seed) == 12 &&
-              shmem_signal_fetch(signal) == 12,
+    check(shmem_signal_wait_until(signal, SHMEM_CMP_NE, seed) == 12,
           "ADD did not increment the signal");
     check_payload(host, 203, "GPU signal preceded host payload");
+    check(shmem_signal_fetch(signal) == 12, "GPU signal fetch");
   }
   shmem_sync_all();
   shmemg_free(source);
@@ -244,11 +250,21 @@ static void ordering(void) {
   free(copy);
 }
 
+static void prepare_dest(int *dest) {
+  DEVICE(Memset(dest, 0, 2 * (size_t)npes * sizeof(int)));
+  DEVICE(DeviceSynchronize());
+  shmem_sync_all();
+}
+
 static void collectives(void) {
   shmem_team_t team = SHMEM_DEVICE_TEAM_WORLD;
   int split = shmem_team_split_strided(SHMEM_DEVICE_TEAM_WORLD, npes - 1, -1,
                                        npes, NULL, 0, &team);
-  check((split != 0) == (team == SHMEM_TEAM_INVALID),
+  check(world_agrees(split != 0) &&
+            (split != 0) == (team == SHMEM_TEAM_INVALID) &&
+            team != SHMEM_DEVICE_TEAM_WORLD &&
+            team != SHMEM_DEVICE_TEAM_SHARED && team != SHMEM_TEAM_WORLD &&
+            team != SHMEM_TEAM_SHARED,
         "device team status/handle");
   if (split) {
     if (!me)
@@ -265,35 +281,38 @@ static void collectives(void) {
   for (int i = 0; i < 2 * npes; i++)
     host[i] = rank + 1 + 3 * i;
   upload(source, host, 2 * (size_t)npes * sizeof(int));
-  shmem_sync_all();
+  prepare_dest(dest);
   check(!shmem_int_broadcast(team, dest, source, 1, npes - 1), "broadcast");
   download(host, dest, sizeof(int));
   check(host[0] == npes, "broadcast root or destination");
+  memset(host, 0, 2 * (size_t)npes * sizeof(int));
   shmem_sync_all();
   check(!shmem_int_collect(team, host, source, rank % 2 + 1), "collect");
   int pos = 0;
   for (int i = 0; i < npes; i++)
     for (int j = 0; j < i % 2 + 1; j++)
       check(host[pos++] == i + 1 + 3 * j, "collect offsets");
-  shmem_sync_all();
+  prepare_dest(dest);
   check(!shmem_int_fcollect(team, dest, source, 1), "fcollect");
   download(host, dest, (size_t)npes * sizeof(int));
   for (int i = 0; i < npes; i++)
     check(host[i] == i + 1, "fcollect team order");
-  shmem_sync_all();
+  prepare_dest(dest);
   check(!shmem_int_alltoall(team, dest, source, 1), "alltoall");
   download(host, dest, (size_t)npes * sizeof(int));
   for (int i = 0; i < npes; i++)
     check(host[i] == i + 1 + 3 * rank, "alltoall offsets");
-  shmem_sync_all();
+  prepare_dest(dest);
   check(!shmem_int_alltoalls(team, dest, source, 2, 2, 1), "alltoalls");
   download(host, dest, 2 * (size_t)npes * sizeof(int));
   for (int i = 0; i < npes; i++)
-    check(host[2 * i] == i + 1 + 6 * rank, "strided exchange");
-  shmem_sync_all();
+    check(host[2 * i] == i + 1 + 6 * rank && host[2 * i + 1] == 0,
+          "strided exchange or padding");
+  prepare_dest(dest);
   check(!shmem_int_sum_inscan(team, dest, source, 1), "inclusive scan");
   download(host, dest, sizeof(int));
   check(host[0] == (rank + 1) * (rank + 2) / 2, "inclusive prefix");
+  host[0] = -1;
   shmem_sync_all();
   check(!shmem_int_sum_exscan(team, host, source, 1) &&
             host[0] == rank * (rank + 1) / 2,
@@ -318,8 +337,10 @@ int main(int argc, char **argv) {
     } else if (!strcmp(argv[i], "--device") && i + 1 < argc) {
       char *end;
       long id = strtol(argv[++i], &end, 10);
-      if (!*argv[i] || *end || id < 0 || id > INT_MAX)
+      if (!*argv[i] || *end || id < 0 || id > INT_MAX) {
+        fprintf(stderr, "Invalid GPU ordinal: %s\n", argv[i]);
         return EXIT_FAILURE;
+      }
       device = (int)id;
     } else {
       fprintf(stderr, "usage: %s [--device N] [--require-host]\n", argv[0]);
@@ -348,10 +369,8 @@ int main(int argc, char **argv) {
          level == SHMEM_THREAD_SERIALIZED || level == SHMEM_THREAD_MULTIPLE) &&
             (queried & ~SHMEM_DEVICE_HOST_INIT) == level,
         "invalid thread support");
-  host_capability = provided & SHMEM_DEVICE_HOST_INIT;
-  shmem_sync_all();
-  check(shmem_int_g(&host_capability, next) == host_capability,
-        "inconsistent GPU support");
+  int host_capability = provided & SHMEM_DEVICE_HOST_INIT;
+  check(world_agrees(host_capability != 0), "inconsistent GPU support");
   if (!host_capability) {
     if (!me)
       fprintf(stderr, "%s: SHMEM_DEVICE_HOST_INIT not provided\n",

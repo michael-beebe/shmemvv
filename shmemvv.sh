@@ -136,8 +136,9 @@ display_usage() {
 # --- Setup environment check
 setup_environment() {
   # --- Set up log directory
-  export SHMEMVV_LOG_DIR="$(pwd)/logs/"
-  mkdir -p "$SHMEMVV_LOG_DIR" || exit 1
+  mkdir -p "$PWD/logs" || exit 1
+  SHMEMVV_LOG_DIR=$(mktemp -d "$PWD/logs/run.XXXXXXXX") || exit 1
+  export SHMEMVV_LOG_DIR="$SHMEMVV_LOG_DIR/"
 
   # --- Check for launcher
   if ! command -v $LAUNCHER &>/dev/null; then
@@ -198,6 +199,9 @@ run_test() {
   if (( status != 0 && failing == 0 )); then
     echo "FAILED: $test_name launcher exited $status" >&2
     passing=0
+    failing=1
+  elif (( passing == 0 && failing == 0 )) && [[ $output != *"SKIPPED:"* ]]; then
+    echo "FAILED: $test_name produced no test result" >&2
     failing=1
   fi
   
@@ -588,7 +592,7 @@ main() {
   fi
 
   print_summary
-  (( TESTS_FAILED == 0 ))
+  (( TESTS_TOTAL > 0 && TESTS_FAILED == 0 ))
 }
 
 # Execute main with all arguments

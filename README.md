@@ -132,7 +132,8 @@ returns 77 per PE; launchers may translate exit codes.
 | 5.1, 15; OpenSHMEM 1.6 section 9.10 | Broadcast, variable/fixed collect, contiguous/strided all-to-all, reduction and prefix scans on a reversed team |
 
 These are representative host-side checks, not a certification or a test of
-GPU-initiated operations.
+GPU-initiated operations. When resources are unavailable, the test checks
+the failure handles and uses the default context or device WORLD instead.
 
 ## Running Tests
 
@@ -141,6 +142,10 @@ The test suite comes with a versatile test runner script that allows you to sele
 ```bash
 ./shmemvv.sh --enable_c --enable_c11  # Run both standard C and C11 tests
 ```
+
+Each run writes per-PE logs to its own `logs/run.*` directory. The runner
+returns nonzero for failed assertions, failed launches, missing results,
+or an empty selection.
 
 ### Launcher Configuration
 

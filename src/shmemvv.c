@@ -45,6 +45,14 @@ void display_test_result(const char *routine_name, bool passed, bool required) {
   }
 }
 
+bool world_agrees(bool flag) {
+  static int local, total;
+  local = flag;
+  shmem_sync_all();
+  return !shmem_int_sum_reduce(SHMEM_TEAM_WORLD, &total, &local, 1) &&
+         (total == 0 || total == shmem_n_pes());
+}
+
 int report_world_result(const char *routine_name, bool passed) {
   static int local, all;
   local = passed;

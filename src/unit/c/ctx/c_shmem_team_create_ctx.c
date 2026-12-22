@@ -29,7 +29,9 @@ bool test_shmem_team_create_ctx(void) {
   config.num_contexts = 1;
   int split = shmem_team_split_strided(SHMEM_TEAM_WORLD, 0, 1, shmem_n_pes(),
                                        &config, SHMEM_TEAM_NUM_CONTEXTS, &team);
-  if ((split != 0) != (team == SHMEM_TEAM_INVALID)) {
+  if (!world_agrees(split != 0) ||
+      (split != 0) != (team == SHMEM_TEAM_INVALID) ||
+      team == SHMEM_TEAM_WORLD || team == SHMEM_TEAM_SHARED) {
     log_fail("inconsistent team creation result");
     shmem_global_exit(EXIT_FAILURE);
   }
@@ -38,13 +40,17 @@ bool test_shmem_team_create_ctx(void) {
     team = SHMEM_TEAM_WORLD;
   }
   int ret = shmem_team_create_ctx(team, 0, &ctx);
-  bool valid = (ret != 0) == (ctx == SHMEM_CTX_INVALID);
+  bool valid =
+      (ret != 0) == (ctx == SHMEM_CTX_INVALID) && ctx != SHMEM_CTX_DEFAULT;
   if (!valid)
     log_fail("inconsistent context creation result (status %d)", ret);
   else if (ret)
     fprintf(stderr, "SKIPPED: context unavailable; checked failure handle\n");
-  else
+  else {
+    shmem_team_t associated = SHMEM_TEAM_INVALID;
+    valid = !shmem_ctx_get_team(ctx, &associated) && associated == team;
     shmem_ctx_destroy(ctx);
+  }
   if (!split)
     shmem_team_destroy(team);
   return valid;

@@ -43,6 +43,7 @@ void display_test_result(const char *routine_name, bool passed, bool required);
 
 /* Every PE participates and receives the same process exit status. */
 int report_world_result(const char *routine_name, bool passed);
+bool world_agrees(bool flag);
 
 
 /**
