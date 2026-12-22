@@ -15,9 +15,7 @@
  * @param test_type Category of tests.
  */
 void display_not_enough_pes(const char *test_type) {
-  fprintf(stderr,
-          RED_COLOR "ERROR" RESET_COLOR
-                    ": The %s tests require at least 2 PEs!\n",
+  fprintf(stderr, "SKIPPED: insufficient PEs for %s (requires at least 2)\n",
           test_type);
 }
 

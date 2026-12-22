@@ -56,6 +56,11 @@ static void memory_and_teams(void) {
 
   shmem_team_t world = SHMEM_DEVICE_TEAM_WORLD;
   shmem_team_t shared = SHMEM_DEVICE_TEAM_SHARED;
+  check(world != SHMEM_TEAM_INVALID && shared != SHMEM_TEAM_INVALID &&
+            world != shared && world != SHMEM_TEAM_WORLD &&
+            world != SHMEM_TEAM_SHARED && shared != SHMEM_TEAM_WORLD &&
+            shared != SHMEM_TEAM_SHARED,
+        "device teams must be distinct predefined handles");
   check(shmem_team_n_pes(world) == npes && shmem_team_my_pe(world) == me,
         "device WORLD identity");
   check(shmem_team_translate_pe(shared, shmem_team_my_pe(shared), world) == me,

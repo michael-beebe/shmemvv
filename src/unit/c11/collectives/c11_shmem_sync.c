@@ -1,6 +1,8 @@
 /* OpenSHMEM 1.5/1.6: team sync publishes stores, not outstanding RMA. */
+#define _POSIX_C_SOURCE 200809L
 #include "log.h"
 #include "shmemvv.h"
+#include <time.h>
 
 int main(void) {
   shmem_init();
@@ -20,6 +22,11 @@ int main(void) {
   bool passed = true;
   int peer = (me + 1) % size;
   for (int round = 0; round < 8; ++round) {
+    // Skew the first arrival so a no-op sync exposes the previous value.
+    if (round == 0 && me == 0 && size > 1) {
+      const struct timespec delay = {0, 100000000};
+      nanosleep(&delay, NULL);
+    }
     published = round % 2 ? -me - 1 : me + 1;
     if (shmem_sync(team) != 0)
       shmem_global_exit(EXIT_FAILURE);

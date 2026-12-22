@@ -145,7 +145,7 @@ The test suite comes with a versatile test runner script that allows you to sele
 
 Each run writes per-PE logs to its own `logs/run.*` directory. The runner
 returns nonzero for failed assertions, failed launches, missing results,
-or an empty selection.
+or an empty selection. An entirely skipped run returns 77.
 
 ### Launcher Configuration
 
