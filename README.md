@@ -102,6 +102,38 @@ cmake \
 
 For a complete list of build options, refer to the `CMakeLists.txt` file.
 
+### GPU auxiliary host tests (optional)
+
+The default build does not require a GPU SDK or `shmemg.h`. With an OpenSHMEM
+1.6 compiler wrapper and [GPU auxiliary draft](https://github.com/openshmem-org/gpu-aux-specification)
+v0.2 headers, build the separate C11 host test. Use `HIP` and your ROCm
+prefix instead of `CUDA` and `/usr/local/cuda` for AMD.
+
+```bash
+cmake -S . -B build-gpu -DCMAKE_C_COMPILER="$(command -v oshcc)" \
+  -DSHMEMVV_GPU_RUNTIME=CUDA -DCMAKE_PREFIX_PATH=/usr/local/cuda
+cmake --build build-gpu --target c_shmemg_host
+timeout 120 oshrun -n 2 build-gpu/bin/shmemg/c_shmemg_host --require-host
+```
+
+Run separately from `shmemvv.sh`. Map one visible GPU per PE in your launcher
+or pass each process its local `--device N` ordinal (default 0). The test
+selects the device **before** OpenSHMEM initialization. Supply at least two
+PEs, allow about 1 MiB of each symmetric heap for small jobs and use a
+launcher that terminates all PEs on timeout. Without `--require-host`, a
+successful initialization without host GPU support reports `SKIPPED` and
+returns 77 per PE; launchers may translate exit codes.
+
+| Draft sections | Checks |
+| --- | --- |
+| 4, 6, 13-14 | Capability agreement, zero sizes, alignment, zero fill, device teams and accessible peer pointers |
+| 15.1-15.2 | Private and symmetric GPU buffers, source reuse, context completion, strides, contended atomics and prior values |
+| 15.3-15.5 | Masked observation, same-domain ordering, two-domain barrier and payload-before-signal in both directions |
+| 5.1, 15; OpenSHMEM 1.6 section 9.10 | Broadcast, variable/fixed collect, contiguous/strided all-to-all, reduction and prefix scans on a reversed team |
+
+These are representative host-side checks, not a certification or a test of
+GPU-initiated operations.
+
 ## Running Tests
 
 The test suite comes with a versatile test runner script that allows you to selectively run different categories of tests:
