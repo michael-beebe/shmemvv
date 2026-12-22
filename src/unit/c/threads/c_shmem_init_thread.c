@@ -14,7 +14,7 @@ bool test_shmem_init_thread(void) {
   int provided = -1;
   int status = shmem_init_thread(SHMEM_THREAD_MULTIPLE, &provided);
   if (status != 0) {
-    fprintf(stderr, "shmem_init_thread failed: %d\n", status);
+    fprintf(stderr, "FAILED: shmem_init_thread returned %d\n", status);
     exit(EXIT_FAILURE);
   }
 
@@ -42,10 +42,9 @@ bool test_shmem_init_thread(void) {
     level_str = "INVALID";
   }
 
-  bool is_valid = provided == SHMEM_THREAD_MULTIPLE ||
-                  provided == SHMEM_THREAD_FUNNELED ||
-                  provided == SHMEM_THREAD_SERIALIZED ||
-                  provided == SHMEM_THREAD_SINGLE;
+  bool is_valid =
+      provided == SHMEM_THREAD_MULTIPLE || provided == SHMEM_THREAD_FUNNELED ||
+      provided == SHMEM_THREAD_SERIALIZED || provided == SHMEM_THREAD_SINGLE;
 
   if (!is_valid) {
     log_fail("Invalid thread level returned: %d (%s)", provided, level_str);
@@ -71,14 +70,7 @@ bool test_shmem_init_thread(void) {
 int main(int argc, char *argv[]) {
   bool result = test_shmem_init_thread();
 
-  int rc = result ? EXIT_SUCCESS : EXIT_FAILURE;
-
-  int mype = shmem_my_pe();
-  int npes = shmem_n_pes();
-
-  if (mype == 0) {
-    display_test_result("C shmem_init_thread", result, false);
-  }
+  int rc = report_world_result("C shmem_init_thread", result);
 
   log_close(rc);
   shmem_finalize();

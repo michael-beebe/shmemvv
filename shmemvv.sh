@@ -136,9 +136,8 @@ display_usage() {
 # --- Setup environment check
 setup_environment() {
   # --- Set up log directory
-  rm -rf logs
   export SHMEMVV_LOG_DIR="$(pwd)/logs/"
-  mkdir -p $SHMEMVV_LOG_DIR
+  mkdir -p "$SHMEMVV_LOG_DIR" || exit 1
 
   # --- Check for launcher
   if ! command -v $LAUNCHER &>/dev/null; then
@@ -190,11 +189,17 @@ run_test() {
   fi
 
   # --- Run the test and capture output
-  local output=$($LAUNCHER $LAUNCHER_ARGS -np $np $test_path 2>&1)
+  local output status=0 passing failing
+  output=$("$LAUNCHER" $LAUNCHER_ARGS -np "$np" "$test_path" 2>&1) || status=$?
 
   # --- Count passing and failing tests
   passing=$(echo "$output" | grep -o "PASSED" | wc -l)
   failing=$(echo "$output" | grep -o "FAILED" | wc -l)
+  if (( status != 0 && failing == 0 )); then
+    echo "FAILED: $test_name launcher exited $status" >&2
+    passing=0
+    failing=1
+  fi
   
   TESTS_PASSED=$((TESTS_PASSED + $passing))
   TESTS_FAILED=$((TESTS_FAILED + $failing))
@@ -376,7 +381,6 @@ print_summary() {
   echo -e "${BLUE}Total tests run: $TESTS_TOTAL${NC}"
   echo -e "${GREEN}Passing tests: $TESTS_PASSED${NC}"
   echo -e "${RED}Failing tests: $TESTS_FAILED${NC}"
-  # FIXME: Add pass/fail counts
 
   echo ""
 
@@ -584,6 +588,7 @@ main() {
   fi
 
   print_summary
+  (( TESTS_FAILED == 0 ))
 }
 
 # Execute main with all arguments

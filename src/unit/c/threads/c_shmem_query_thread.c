@@ -21,7 +21,8 @@ bool test_shmem_query_thread(void) {
   if (!success)
     log_fail("expected shmem_query_thread to return either "
              "(SHMEM_THREAD_MULTIPLE) %d, (SHMEM_THREAD_FUNNELED) %d, "
-             "(SHMEM_THREAD_SERIALIZED) %d, or (SHMEM_THREAD_SINGLE) %d\n but got %d",
+             "(SHMEM_THREAD_SERIALIZED) %d, or (SHMEM_THREAD_SINGLE) %d\n but "
+             "got %d",
              SHMEM_THREAD_MULTIPLE, SHMEM_THREAD_FUNNELED,
              SHMEM_THREAD_SERIALIZED, SHMEM_THREAD_SINGLE, provided);
   else
@@ -33,15 +34,8 @@ int main(int argc, char *argv[]) {
   shmem_init();
   log_init(__FILE__);
 
-  int mype = shmem_my_pe();
-  int npes = shmem_n_pes();
-
-  bool result = test_shmem_query_thread();
-  int rc = result ? EXIT_SUCCESS : EXIT_FAILURE;
-
-  if (mype == 0) {
-    display_test_result("C shmem_query_thread", result, false);
-  }
+  int rc =
+      report_world_result("C shmem_query_thread", test_shmem_query_thread());
 
   log_close(rc);
   shmem_finalize();

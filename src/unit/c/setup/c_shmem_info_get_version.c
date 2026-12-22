@@ -36,20 +36,8 @@ int main(int argc, char *argv[]) {
   log_init(__FILE__);
 
   log_info("Starting test for shmem_info_get_version()");
-  int rc = EXIT_SUCCESS;
-  bool result = true;
-
-  if (!test_shmem_info_get_version()) {
-    log_info("shmem_info_get_version() test failed");
-    rc = EXIT_FAILURE;
-    result = false;
-  } else {
-    log_info("shmem_info_get_version() test completed successfully");
-  }
-
-  if (shmem_my_pe() == 0) {
-    display_test_result("C shmem_info_get_version", result, false);
-  }
+  int rc = report_world_result("C shmem_info_get_version",
+                               test_shmem_info_get_version());
 
   log_close(rc);
   shmem_finalize();

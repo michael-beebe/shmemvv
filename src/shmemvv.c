@@ -45,6 +45,16 @@ void display_test_result(const char *routine_name, bool passed, bool required) {
   }
 }
 
+int report_world_result(const char *routine_name, bool passed) {
+  static int local, all;
+  local = passed;
+  if (shmem_int_min_reduce(SHMEM_TEAM_WORLD, &all, &local, 1) != 0)
+    shmem_global_exit(EXIT_FAILURE);
+  if (shmem_my_pe() == 0)
+    display_test_result(routine_name, all != 0, false);
+  return all ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+
 void reduce_test_result(const char *routine_name, bool *result, bool required) {
   int npes = shmem_n_pes();
   bool passed = true;

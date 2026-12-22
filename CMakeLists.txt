@@ -25,6 +25,9 @@ set_property(CACHE SHMEMVV_GPU_RUNTIME PROPERTY STRINGS NONE CUDA HIP)
 if(NOT SHMEMVV_GPU_RUNTIME MATCHES "^(NONE|CUDA|HIP)$")
   message(FATAL_ERROR "SHMEMVV_GPU_RUNTIME must be NONE, CUDA or HIP")
 endif()
+if(DISABLE_ALL_C_TESTS AND NOT SHMEMVV_GPU_RUNTIME STREQUAL "NONE")
+  message(FATAL_ERROR "GPU auxiliary host tests require C tests to be enabled")
+endif()
 
 # ---- Test category options
 # These options allow you to selectively disable specific test categories

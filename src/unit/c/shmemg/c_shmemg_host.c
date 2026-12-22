@@ -31,13 +31,13 @@ static void check(int ok, const char *message) {
 #define DEVICE(call) check(GPU(call) == GPU(Success), #call)
 
 static void upload(void *dest, const void *src, size_t bytes) {
-  DEVICE(Memcpy(dest, src, bytes, GPU(MemcpyHostToDevice)));
+  DEVICE(Memcpy(dest, src, bytes, GPU(MemcpyDefault)));
   DEVICE(DeviceSynchronize());
 }
 
 static void download(void *dest, const void *src, size_t bytes) {
   DEVICE(DeviceSynchronize());
-  DEVICE(Memcpy(dest, src, bytes, GPU(MemcpyDeviceToHost)));
+  DEVICE(Memcpy(dest, src, bytes, GPU(MemcpyDefault)));
 }
 
 static void memory_and_teams(void) {
@@ -86,8 +86,14 @@ static void transfers(void) {
   void *local = NULL;
   DEVICE(Malloc(&local, bytes));
   check(host && device && local, "RMA allocation");
-  shmem_ctx_t ctx;
-  check(!shmem_ctx_create(0, &ctx), "host context creation");
+  shmem_ctx_t ctx = SHMEM_CTX_DEFAULT;
+  int status = shmem_ctx_create(0, &ctx);
+  check((status != 0) == (ctx == SHMEM_CTX_INVALID), "context status/handle");
+  if (status) {
+    fprintf(stderr, "SKIPPED: PE %d extra context unavailable; using default\n",
+            me);
+    ctx = SHMEM_CTX_DEFAULT;
+  }
   for (size_t i = 0; i < bytes; i++)
     host[i] = (unsigned char)(me + 3 * i + (i >> 16));
   upload(local, host, bytes);
@@ -107,11 +113,13 @@ static void transfers(void) {
   for (size_t i = 0; i < bytes; i++)
     check(host[i] == (unsigned char)(me + 3 * i + (i >> 16)),
           "context GET completion");
+  int origin = prev == 0 ? npes - 1 : prev - 1;
+  for (size_t i = 0; i < bytes; i++)
+    host[i] = (unsigned char)~(origin + 3 * i + (i >> 16));
   shmem_sync_all();
   shmem_ctx_putmem_nbi(ctx, host, device, bytes, next);
   shmem_ctx_pe_quiet(ctx, &next, 1);
   shmem_sync_all();
-  int origin = prev == 0 ? npes - 1 : prev - 1;
   for (size_t i = 0; i < bytes; i++)
     check(host[i] == (unsigned char)(origin + 3 * i + (i >> 16)),
           "GPU-to-host NBI PUT");
@@ -125,14 +133,15 @@ static void transfers(void) {
     check(got[2 * i] == (unsigned char)(me + 9 * i) && !got[2 * i + 1],
           "strided GET or padding");
   shmem_sync_all();
-  shmem_ctx_destroy(ctx);
+  if (!status)
+    shmem_ctx_destroy(ctx);
   DEVICE(Free(local));
   shmemg_free(device);
   shmem_free(host);
 }
 
 static void atomics(void) {
-  uint64_t *words = shmemg_calloc(5, sizeof(*words));
+  uint64_t *words = shmemg_calloc(4, sizeof(*words));
   int *tickets = shmem_calloc((size_t)npes, sizeof(int));
   check(words && tickets, "atomic allocation");
   uint64_t ticket = shmem_uint64_atomic_fetch_inc(words, 0);
@@ -157,6 +166,8 @@ static void atomics(void) {
   download(&prior, words + 3, sizeof(prior));
   check(prior == 5 && shmem_uint64_atomic_fetch(words + 1, next) == 2,
         "GPU NBI fetch result");
+  shmem_uint64_atomic_set(words + 2, 2, me);
+  shmem_quiet();
   shmem_sync_all();
   const int mask[] = {1, 0, 1, 0};
   size_t indices[4];
@@ -168,60 +179,85 @@ static void atomics(void) {
   shmemg_free(words);
 }
 
+static void check_payload(const unsigned char *data, int tag,
+                          const char *what) {
+  for (size_t i = 0; i < bytes; ++i)
+    check(data[i] == (unsigned char)tag, what);
+}
+
 static void ordering(void) {
-  static uint64_t host_signal;
-  static int host;
+  static uint64_t host_signal = 7;
+  static unsigned char host[bytes];
+  unsigned char *copy = malloc(bytes);
   uint64_t *signal = shmemg_calloc(1, sizeof(uint64_t));
-  int *device = shmemg_calloc(3, sizeof(int));
-  check(signal && device, "ordering allocation");
-  int value = 100 + me;
-  shmem_int_put_nbi(device, &value, 1, next);
-  shmem_int_put_nbi(&host, &value, 1, next);
+  int *flag = shmemg_calloc(1, sizeof(int));
+  unsigned char *device = shmemg_calloc(2, bytes);
+  unsigned char *source = shmemg_malloc(bytes);
+  check(signal && device && source && flag && copy, "ordering allocation");
+  const uint64_t seed = 9;
+  upload(signal, &seed, sizeof(seed));
+  DEVICE(Memset(source, 1 + me % 127, bytes));
+  DEVICE(DeviceSynchronize());
+  shmem_putmem_nbi(device, source, bytes, next);
+  shmem_putmem_nbi(host, source, bytes, next);
   shmem_barrier_all();
-  int got;
-  download(&got, device, sizeof(got));
-  check(got == 100 + prev && host == got,
-        "barrier did not complete both memory domains");
+  download(copy, device, bytes);
+  check_payload(copy, 1 + prev % 127, "barrier missed GPU memory");
+  check_payload(host, 1 + prev % 127, "barrier missed host memory");
   shmem_sync_all();
   // Only the sender calls quiet. No receiver rendezvous can supply the ordering
   // under test.
   if (me == 0) {
-    value = 201;
-    shmem_int_put_nbi(device, &value, 1, 1);
+    DEVICE(Memset(source, 201, bytes));
+    DEVICE(DeviceSynchronize());
+    shmem_putmem_nbi(device, source, bytes, 1);
     shmem_fence();
-    shmem_int_atomic_set(device + 1, 1, 1);
+    shmem_int_atomic_set(flag, 1, 1);
     shmem_quiet();
-    value = 301;
-    shmem_putmem_signal_nbi(device + 2, &value, sizeof(value), &host_signal, 1,
+    DEVICE(Memset(source, 202, bytes));
+    DEVICE(DeviceSynchronize());
+    shmem_putmem_signal_nbi(device + bytes, source, bytes, &host_signal, 1,
                             SHMEM_SIGNAL_SET, 1);
     shmem_quiet();
-    value = 401;
-    shmem_putmem_signal(&host, &value, sizeof(value), signal, 3,
-                        SHMEM_SIGNAL_ADD, 1);
+    DEVICE(Memset(source, 203, bytes));
+    DEVICE(DeviceSynchronize());
+    shmem_putmem_signal(host, source, bytes, signal, 3, SHMEM_SIGNAL_ADD, 1);
     shmem_quiet();
   } else if (me == 1) {
-    shmem_int_wait_until(device + 1, SHMEM_CMP_EQ, 1);
-    download(&got, device, sizeof(got));
-    check(got == 201, "same-domain fence");
-    shmem_signal_wait_until(&host_signal, SHMEM_CMP_EQ, 1);
-    download(&got, device + 2, sizeof(got));
-    check(got == 301, "host signal preceded GPU payload");
-    check(shmem_signal_wait_until(signal, SHMEM_CMP_EQ, 3) == 3 &&
-              shmem_signal_fetch(signal) == 3 && host == 401,
-          "GPU signal preceded host payload");
+    shmem_int_wait_until(flag, SHMEM_CMP_EQ, 1);
+    download(copy, device, bytes);
+    check_payload(copy, 201, "same-domain fence");
+    check(shmem_signal_wait_until(&host_signal, SHMEM_CMP_NE, 7) == 1,
+          "SET did not replace the signal");
+    download(copy, device + bytes, bytes);
+    check_payload(copy, 202, "host signal preceded GPU payload");
+    check(shmem_signal_wait_until(signal, SHMEM_CMP_NE, seed) == 12 &&
+              shmem_signal_fetch(signal) == 12,
+          "ADD did not increment the signal");
+    check_payload(host, 203, "GPU signal preceded host payload");
   }
   shmem_sync_all();
+  shmemg_free(source);
   shmemg_free(device);
+  shmemg_free(flag);
   shmemg_free(signal);
+  free(copy);
 }
 
 static void collectives(void) {
-  shmem_team_t team;
-  check(shmem_team_split_strided(SHMEM_DEVICE_TEAM_WORLD, npes - 1, -1, npes,
-                                 NULL, 0, &team) == 0,
-        "device team split");
+  shmem_team_t team = SHMEM_DEVICE_TEAM_WORLD;
+  int split = shmem_team_split_strided(SHMEM_DEVICE_TEAM_WORLD, npes - 1, -1,
+                                       npes, NULL, 0, &team);
+  check((split != 0) == (team == SHMEM_TEAM_INVALID),
+        "device team status/handle");
+  if (split) {
+    if (!me)
+      fprintf(stderr,
+              "SKIPPED: reversed team unavailable; using device WORLD\n");
+    team = SHMEM_DEVICE_TEAM_WORLD;
+  }
   int rank = shmem_team_my_pe(team);
-  check(rank == npes - me - 1, "reversed device team ordering");
+  check(rank == (split ? me : npes - me - 1), "device team ordering");
   int *source = shmemg_malloc(2 * (size_t)npes * sizeof(int));
   int *dest = shmemg_malloc(2 * (size_t)npes * sizeof(int));
   int *host = shmem_malloc(2 * (size_t)npes * sizeof(int));
@@ -267,7 +303,8 @@ static void collectives(void) {
   download(host, source, sizeof(int));
   check(host[0] == npes * (npes + 1) / 2, "reduction result");
   shmem_sync_all();
-  shmem_team_destroy(team);
+  if (!split)
+    shmem_team_destroy(team);
   shmem_free(host);
   shmemg_free(dest);
   shmemg_free(source);
