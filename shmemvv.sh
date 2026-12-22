@@ -197,8 +197,8 @@ run_test() {
   # --- Count passing and failing tests
   # Strip colors only for counting. Fallback messages are not test results.
   results=$(printf '%s\n' "$output" | sed -E $'s/\033\\[[0-9;]*m//g')
-  passing=$(grep -Ec '(^|[[:space:]])PASSED: .+' <<< "$results")
-  failing=$(grep -Ec '(^|[[:space:]])FAILED: .+' <<< "$results")
+  passing=$(grep -Ec '(^|[^[:alnum:]_])PASSED: .+' <<< "$results")
+  failing=$(grep -Ec '(^|[^[:alnum:]_])FAILED: .+' <<< "$results")
   if (( status != 0 && failing == 0 )); then
     echo "FAILED: $test_name launcher exited $status" >&2
     passing=0
