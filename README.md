@@ -154,14 +154,15 @@ library paths, choose the actual GPU architecture, and include any extra
 linker flags required by the implementation. For HIP use `HIP` and
 `CMAKE_HIP_ARCHITECTURES`. Run separately from the CPU suite with one GPU
 per PE as above (`--device N` is supported). Use a launcher that stops all
-PEs on timeout. Only `SHMEM_DEVICE_KERNEL_INIT` is requested; a missing
-capability returns 77 or fails with `--require-kernel`.
+PEs on timeout. Only `SHMEM_DEVICE_KERNEL_INIT` is requested. Missing support
+on any PE returns 77. `--require-kernel` instead fails on missing support
+and also requires the reversed team and explicit context.
 
 The test covers GPU draft section 16: PE and pointer queries, team-relative
 RMA, atomic return values and contention, payload visibility before signal,
 wait/test and team synchronization. It exercises single threads, hardware
-groups and blocks. Unavailable optional team or context resources are
-reported separately; the remaining checks use predefined handles.
+groups and blocks. Without `--require-kernel`, unavailable team or context
+resources are reported separately and the remaining checks use predefined handles.
 
 ## Running Tests
 

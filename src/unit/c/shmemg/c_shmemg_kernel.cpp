@@ -19,6 +19,7 @@ constexpr int bytes = 1031;
 
 struct State {
   unsigned char source[bytes], target[bytes], result[bytes], payload[bytes];
+  unsigned char group_payload[17];
   int scalar, flag, group_flag, thread_flag, exchanged, old_value;
   int initial, group_store, team_store, final_store;
   uint64_t signal, additions, counter, prior, bits, tickets;
@@ -35,8 +36,7 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
   int id = threadIdx.x, next = (me + 1) % size, prev = me ? me - 1 : size - 1;
   unsigned error = 0;
   if (shmemg_my_pe() != me || shmemg_n_pes() != size ||
-      shmemg_ptr(&s->flag, me) != &s->flag ||
-      (shmemg_ptr(&s->flag, next) != nullptr) != (shared_peer == next))
+      shmemg_ptr(&s->flag, me) != &s->flag)
     error |= 1;
   for (int i = id; i < bytes; i += threads)
     s->source[i] = pattern(me, i);
@@ -50,6 +50,9 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
   __syncthreads();
   if (shmemg_sync_all_tg())
     error |= 2;
+  auto *mapped = static_cast<const int *>(shmemg_ptr(&s->initial, shared_peer));
+  if (!mapped || *mapped != shared_peer + 1)
+    error |= 1;
   if (!id && shmemg_int_g(&s->initial, next) != next + 1)
     error |= 2;
 
@@ -91,11 +94,15 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
   shmemg_ctx_quiet_tg(ctx);
   __syncthreads();
   if (id < warpSize) {
-    shmemg_putmem_signal_htg(s->payload, s->source, 0, &s->additions, 1,
+    shmemg_putmem_signal_htg(s->group_payload, s->source,
+                             sizeof(s->group_payload), &s->additions, 1,
                              SHMEM_SIGNAL_ADD, next);
-    shmemg_quiet_htg();
     if (shmemg_signal_wait_until_htg(&s->additions, SHMEM_CMP_NE, 5) != 6)
       error |= 32;
+    if (id < int(sizeof(s->group_payload)) &&
+        s->group_payload[id] != pattern(prev, id))
+      error |= 32;
+    shmemg_quiet_htg();
     if (!id)
       s->group_store = me + 1;
     if (shmemg_team_sync_htg(SHMEM_DEVICE_TEAM_SHARED))
@@ -203,8 +210,10 @@ int main(int argc, char **argv) {
       char *end;
       errno = 0;
       long value = strtol(argv[++i], &end, 10);
-      if (errno || !*argv[i] || *end || value < 0 || value > INT_MAX)
+      if (errno || !*argv[i] || *end || value < 0 || value > INT_MAX) {
+        fprintf(stderr, "Invalid GPU ordinal: %s\n", argv[i]);
         return EXIT_FAILURE;
+      }
       device = static_cast<int>(value);
     } else {
       fprintf(stderr, "usage: %s [--device N] [--require-kernel]\n", argv[0]);
@@ -220,8 +229,11 @@ int main(int argc, char **argv) {
   }
   int me = shmem_my_pe(), size = shmem_n_pes();
   check(size >= 2 && size < INT_MAX, "requires at least two PEs");
-  bool supported = (provided & SHMEM_DEVICE_KERNEL_INIT) != 0;
-  check(world_agrees(supported), "inconsistent kernel capability");
+  static int local_support, supported;
+  local_support = (provided & SHMEM_DEVICE_KERNEL_INIT) != 0;
+  shmem_sync_all();
+  check(!shmem_int_min_reduce(SHMEM_TEAM_WORLD, &supported, &local_support, 1),
+        "kernel capability agreement");
   if (!supported) {
     if (!me)
       fprintf(stderr, "%s: SHMEM_DEVICE_KERNEL_INIT not provided\n",
@@ -231,27 +243,31 @@ int main(int argc, char **argv) {
   }
   auto *s = static_cast<State *>(shmemg_calloc(1, sizeof(State)));
   check(s != nullptr, "GPU symmetric allocation");
-  shmem_team_t world = SHMEM_DEVICE_TEAM_WORLD, team = SHMEM_TEAM_INVALID;
+  shmem_team_t world = SHMEM_DEVICE_TEAM_WORLD, team = world;
   shmem_team_config_t config{};
   config.num_contexts = 1;
   int split = shmem_team_split_strided(world, size - 1, -1, size, &config,
                                        SHMEM_TEAM_NUM_CONTEXTS, &team);
   check(world_agrees(split == 0) &&
-            (split != 0) == (team == SHMEM_TEAM_INVALID),
+            (split != 0) == (team == SHMEM_TEAM_INVALID) && team != world &&
+            team != SHMEM_TEAM_WORLD && team != SHMEM_TEAM_SHARED &&
+            team != SHMEM_DEVICE_TEAM_SHARED,
         "inconsistent device team creation");
   if (split) {
+    check(!required, "required reversed device team unavailable");
     if (!me)
       fprintf(stderr, "SKIPPED: reversed device team unavailable\n");
     team = world;
   }
-  shmem_ctx_t ctx = SHMEM_CTX_INVALID;
+  shmem_ctx_t ctx = SHMEM_CTX_DEFAULT;
   int status = shmem_team_create_ctx(team, SHMEM_DEVICE_CTX, &ctx);
   check((status != 0) == (ctx == SHMEM_CTX_INVALID) &&
-            ctx != SHMEM_DEVICE_CTX_DEFAULT,
+            ctx != SHMEM_DEVICE_CTX_DEFAULT && ctx != SHMEM_CTX_DEFAULT,
         "device context creation status/handle");
   int next = (me + 1) % size;
   int target = next;
   if (status) {
+    check(!required, "required device context unavailable");
     fprintf(stderr, "SKIPPED: PE %d explicit device context unavailable\n", me);
     ctx = SHMEM_DEVICE_CTX_DEFAULT;
   } else {
@@ -260,9 +276,14 @@ int main(int argc, char **argv) {
           "device context team");
     target = split ? next : size - 1 - next;
   }
-  bool shared =
-      shmem_team_translate_pe(world, next, SHMEM_DEVICE_TEAM_SHARED) >= 0;
-  exercise<<<1, threads>>>(s, me, size, shared ? next : me, team, ctx, target);
+  shmem_team_t shared = SHMEM_DEVICE_TEAM_SHARED;
+  int local = shmem_team_my_pe(shared), count = shmem_team_n_pes(shared);
+  check(local >= 0 && local < count && count <= size, "device SHARED rank");
+  int peer = shmem_team_translate_pe(shared, (local + 1) % count, world);
+  check(peer >= 0 && peer < size && (count == 1) == (peer == me),
+        "device SHARED translation");
+  exercise<<<1, threads>>>(s, me, size, peer, team, ctx, target);
+  check(GPU(GetLastError)() == GPU(Success), "kernel launch");
   check(GPU(DeviceSynchronize)() == GPU(Success), "device execution");
   unsigned errors[threads], mask = 0;
   check(GPU(Memcpy)(errors, s->errors, sizeof(errors),
