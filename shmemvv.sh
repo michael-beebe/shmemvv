@@ -89,6 +89,7 @@ fi
 TESTS_TOTAL=0
 TESTS_PASSED=0
 TESTS_FAILED=0
+TESTS_SKIPPED=0
 
 # --- Help message
 display_usage() {
@@ -136,9 +137,9 @@ display_usage() {
 # --- Setup environment check
 setup_environment() {
   # --- Set up log directory
-  rm -rf logs
-  export SHMEMVV_LOG_DIR="$(pwd)/logs/"
-  mkdir -p $SHMEMVV_LOG_DIR
+  mkdir -p "$PWD/logs" || exit 1
+  SHMEMVV_LOG_DIR=$(mktemp -d "$PWD/logs/run.XXXXXXXX") || exit 1
+  export SHMEMVV_LOG_DIR="$SHMEMVV_LOG_DIR/"
 
   # --- Check for launcher
   if ! command -v $LAUNCHER &>/dev/null; then
@@ -190,11 +191,26 @@ run_test() {
   fi
 
   # --- Run the test and capture output
-  local output=$($LAUNCHER $LAUNCHER_ARGS -np $np $test_path 2>&1)
+  local output results status=0 passing failing
+  output=$("$LAUNCHER" $LAUNCHER_ARGS -np "$np" "$test_path" 2>&1) || status=$?
 
   # --- Count passing and failing tests
-  passing=$(echo "$output" | grep -o "PASSED" | wc -l)
-  failing=$(echo "$output" | grep -o "FAILED" | wc -l)
+  # Strip colors only for counting. Fallback messages are not test results.
+  results=$(printf '%s\n' "$output" | sed -E $'s/\033\\[[0-9;]*m//g')
+  passing=$(grep -Ec '(^|[^[:alnum:]_])PASSED: .+' <<< "$results")
+  failing=$(grep -Ec '(^|[^[:alnum:]_])FAILED: .+' <<< "$results")
+  if (( status != 0 && failing == 0 )); then
+    echo "FAILED: $test_name launcher exited $status" >&2
+    passing=0
+    failing=1
+  elif (( passing == 0 && failing == 0 )); then
+    if [[ $results == *"SKIPPED: insufficient PEs for "* ]]; then
+      (( TESTS_SKIPPED += 1 ))
+    else
+      echo "FAILED: $test_name produced no test result" >&2
+      failing=1
+    fi
+  fi
   
   TESTS_PASSED=$((TESTS_PASSED + $passing))
   TESTS_FAILED=$((TESTS_FAILED + $failing))
@@ -376,7 +392,7 @@ print_summary() {
   echo -e "${BLUE}Total tests run: $TESTS_TOTAL${NC}"
   echo -e "${GREEN}Passing tests: $TESTS_PASSED${NC}"
   echo -e "${RED}Failing tests: $TESTS_FAILED${NC}"
-  # FIXME: Add pass/fail counts
+  echo -e "Skipped executables: $TESTS_SKIPPED"
 
   echo ""
 
@@ -584,6 +600,10 @@ main() {
   fi
 
   print_summary
+  if (( TESTS_TOTAL == 0 && TESTS_SKIPPED > 0 )); then
+    return 77
+  fi
+  (( TESTS_TOTAL > 0 && TESTS_FAILED == 0 ))
 }
 
 # Execute main with all arguments

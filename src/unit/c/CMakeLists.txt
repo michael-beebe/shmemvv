@@ -19,6 +19,10 @@ option(DISABLE_C_THREADS "Disable C thread support tests" OFF)
 # --- Skip all C tests if DISABLE_ALL_C_TESTS is ON
 if(NOT DISABLE_ALL_C_TESTS)
 
+  if(NOT SHMEMVV_GPU_RUNTIME STREQUAL "NONE")
+    add_subdirectory(shmemg)
+  endif()
+
   # --- Conditionally add subdirectories based on disable options
   if(NOT DISABLE_C_ATOMICS)
     add_subdirectory(atomics)
