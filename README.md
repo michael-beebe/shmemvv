@@ -135,6 +135,35 @@ These are representative host-side checks, not a certification or a test of
 GPU-initiated operations. When resources are unavailable, the test checks
 the failure handles and uses the default context or device WORLD instead.
 
+### GPU auxiliary kernel test (optional)
+
+Use CMake 3.21+ and a matching CUDA or HIP compiler. Supply the implementation's
+GPU header directory and link libraries to the device compiler. For example:
+
+```bash
+cmake -S . -B build-kernel -DSHMEMVV_GPU_RUNTIME=CUDA -DSHMEMVV_GPU_KERNELS=ON \
+  -DSHMEMVV_SHMEM_INCLUDE_DIR="$prefix/include" \
+  -DSHMEMVV_SHMEM_LIBRARIES="$device_library;$host_library" \
+  -DCMAKE_CUDA_ARCHITECTURES=90
+cmake --build build-kernel --target c_shmemg_kernel
+timeout 120 oshrun -n 2 build-kernel/bin/shmemg/c_shmemg_kernel --require-kernel
+```
+
+Set `prefix`, `device_library` and `host_library` to the installation and
+library paths, choose the actual GPU architecture, and include any extra
+linker flags required by the implementation. For HIP use `HIP` and
+`CMAKE_HIP_ARCHITECTURES`. Run separately from the CPU suite with one GPU
+per PE as above (`--device N` is supported). Use a launcher that stops all
+PEs on timeout. Only `SHMEM_DEVICE_KERNEL_INIT` is requested. Missing support
+on any PE returns 77. `--require-kernel` instead fails on missing support
+and also requires the reversed team and explicit context.
+
+The test covers GPU draft section 16: PE and pointer queries, team-relative
+RMA, atomic return values and contention, payload visibility before signal,
+wait/test and team synchronization. It exercises single threads, hardware
+groups and blocks. Without `--require-kernel`, unavailable team or context
+resources are reported separately and the remaining checks use predefined handles.
+
 ## Running Tests
 
 The test suite comes with a versatile test runner script that allows you to selectively run different categories of tests:

@@ -24,3 +24,25 @@ target_include_directories(c_shmemg_host SYSTEM PRIVATE "${gpu_include}")
 target_link_libraries(c_shmemg_host PRIVATE "${gpu_library}")
 set_target_properties(c_shmemg_host PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/shmemg")
+
+if(SHMEMVV_GPU_KERNELS)
+  cmake_policy(SET CMP0119 NEW)
+  set(SHMEMVV_SHMEM_LIBRARIES "" CACHE STRING "OpenSHMEM device and host libraries for the GPU compiler")
+  find_path(SHMEMVV_SHMEM_INCLUDE_DIR shmemg.h REQUIRED)
+  set_source_files_properties(c_shmemg_kernel.cpp PROPERTIES LANGUAGE ${SHMEMVV_GPU_RUNTIME})
+  add_executable(c_shmemg_kernel c_shmemg_kernel.cpp ../../../shmemvv.c)
+  target_compile_features(c_shmemg_kernel PRIVATE c_std_11)
+  target_include_directories(c_shmemg_kernel PRIVATE "${SHMEMVV_SHMEM_INCLUDE_DIR}")
+  target_compile_definitions(c_shmemg_kernel PRIVATE ${gpu_definitions})
+  target_link_libraries(c_shmemg_kernel PRIVATE ${SHMEMVV_SHMEM_LIBRARIES})
+  set_target_properties(c_shmemg_kernel PROPERTIES
+    ${SHMEMVV_GPU_RUNTIME}_STANDARD 17 ${SHMEMVV_GPU_RUNTIME}_STANDARD_REQUIRED YES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/shmemg")
+  if(SHMEMVV_GPU_RUNTIME STREQUAL "CUDA")
+    set_target_properties(c_shmemg_kernel PROPERTIES
+      CUDA_SEPARABLE_COMPILATION ON CUDA_RUNTIME_LIBRARY Shared)
+  else()
+    target_compile_options(c_shmemg_kernel PRIVATE "$<$<COMPILE_LANGUAGE:HIP>:-fgpu-rdc>")
+    target_link_options(c_shmemg_kernel PRIVATE -fgpu-rdc)
+  endif()
+endif()
