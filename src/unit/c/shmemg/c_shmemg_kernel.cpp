@@ -16,6 +16,7 @@
 namespace {
 constexpr int threads = 128;
 constexpr int bytes = 1031;
+constexpr int batch = 16;
 
 SHMEMG_DEVICE uint64_t tag(int pe) {
   uint64_t value = 0xf1e2d3c4b5a69788ULL ^ (pe / 2);
@@ -45,6 +46,7 @@ struct State {
   Scalars<uint16_t> u16;
   Scalars<uint32_t> u32;
   Scalars<uint64_t> u64;
+  uint64_t outgoing[batch], incoming[batch];
   uint64_t signal, additions, counter, prior, bits, tickets;
   unsigned seen[threads];
   unsigned errors[threads];
@@ -52,6 +54,37 @@ struct State {
 
 SHMEMG_DEVICE unsigned char pattern(int pe, int i) {
   return static_cast<unsigned char>(17u * pe + 3u * i + 1u);
+}
+
+SHMEMG_DEVICE uint64_t item(int pe, int i) {
+  return tag(pe) ^ (uint64_t(i) << 32);
+}
+
+SHMEMG_DEVICE unsigned batched_rma(State *s, int me, int prev, int next) {
+  // Alternate neighbors; with two PEs both directions reach the same peer.
+  for (int i = 0; i < batch; ++i) {
+    s->outgoing[i] = item(me, i);
+    shmemg_putmem_nbi(&s->incoming[i], &s->outgoing[i], sizeof(uint64_t),
+                      i % 2 ? prev : next);
+  }
+  shmemg_quiet();
+
+  // Reuse PUT sources immediately, then publish the new values for GET.
+  for (int i = 0; i < batch; ++i)
+    s->outgoing[i] = ~item(me, i);
+  unsigned error = shmemg_sync_all() ? 64 : 0;
+  for (int i = 0; i < batch; ++i)
+    if (s->incoming[i] != item(i % 2 ? next : prev, i))
+      error |= 1024;
+
+  for (int i = 0; i < batch; ++i)
+    shmemg_getmem_nbi(&s->incoming[i], &s->outgoing[i], sizeof(uint64_t),
+                      i % 2 ? prev : next);
+  shmemg_quiet();
+  for (int i = 0; i < batch; ++i)
+    if (s->incoming[i] != ~item(i % 2 ? prev : next, i))
+      error |= 2048;
+  return error;
 }
 
 __global__ void exercise(State *s, int me, int size, int shared_peer,
@@ -122,6 +155,7 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
     shmemg_quiet();
     shmemg_getmem_nbi(s->result, s->target, 7, next);
     shmemg_quiet();
+    error |= batched_rma(s, me, prev, next);
   }
   if (id < warpSize) {
     shmemg_putmem_nbi_htg(s->target + 7, s->source + 7, 123, next);
@@ -374,10 +408,10 @@ int main(int argc, char **argv) {
   for (auto error : errors)
     mask |= ~error;
   const char *checks[] = {
-      "queries",          "initial sync",       "scalar RMA",
-      "bulk RMA",         "payload visibility", "signal add",
-      "team sync",        "wait/test",          "atomic returns",
-      "atomic contention"};
+      "queries",           "initial sync",       "scalar RMA",
+      "bulk RMA",          "payload visibility", "signal add",
+      "team sync",         "wait/test",          "atomic returns",
+      "atomic contention", "NBI PUT batch",      "NBI GET batch"};
   for (unsigned i = 0; i < sizeof(checks) / sizeof(*checks); ++i)
     if (mask & (1u << i))
       fprintf(stderr, "FAILED: PE %d: %s\n", me, checks[i]);

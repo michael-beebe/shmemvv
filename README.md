@@ -161,7 +161,9 @@ and also requires the reversed team and explicit context.
 The test covers GPU draft section 16: PE and pointer queries, team-relative
 RMA, atomic return values and contention, payload visibility before signal,
 wait/test and team synchronization. It exercises single threads, hardware
-groups and blocks. Without `--require-kernel`, unavailable team or context
+groups and blocks. Nonblocking PUT and GET batches target one peer with two
+PEs and alternate between two peers with three or more PEs.
+Without `--require-kernel`, unavailable team or context
 resources are reported separately and the remaining checks use predefined handles.
 
 ## Running Tests
