@@ -17,11 +17,20 @@ namespace {
 constexpr int threads = 128;
 constexpr int bytes = 1031;
 
+// Guard both PUT destinations against stores wider than one element.
+template <typename T> struct Scalars {
+  T left, plain, middle, context, right;
+};
+
 struct State {
   unsigned char source[bytes], target[bytes], result[bytes], payload[bytes];
   unsigned char group_payload[17];
   int scalar, flag, group_flag, thread_flag, exchanged, old_value;
   int initial, group_store, team_store, final_store;
+  Scalars<uint8_t> u8;
+  Scalars<uint16_t> u16;
+  Scalars<uint32_t> u32;
+  Scalars<uint64_t> u64;
   uint64_t signal, additions, counter, prior, bits, tickets;
   unsigned seen[threads];
   unsigned errors[threads];
@@ -30,6 +39,8 @@ struct State {
 SHMEMG_DEVICE unsigned char pattern(int pe, int i) {
   return static_cast<unsigned char>(17u * pe + 3u * i + 1u);
 }
+
+SHMEMG_DEVICE uint64_t tag(int pe) { return 0xf1e2d3c4b5a69788ULL ^ pe; }
 
 __global__ void exercise(State *s, int me, int size, int shared_peer,
                          shmem_team_t team, shmem_ctx_t ctx, int target) {
@@ -47,6 +58,10 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
     s->signal = 11;
     s->additions = 5;
     s->initial = me + 1;
+    s->u8 = {1, 0, 2, 0, 3};
+    s->u16 = {1, 0, 2, 0, 3};
+    s->u32 = {1, 0, 2, 0, 3};
+    s->u64 = {1, 0, 2, 0, 3};
   }
   __syncthreads();
   if (shmemg_sync_all_tg())
@@ -67,6 +82,18 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
     shmemg_quiet();
     if (shmemg_int_g(&s->scalar, next) != me + 1)
       error |= 4;
+
+#define PUT_PAIR(field, name)                                                  \
+  shmemg_##name##_p(&s->field.plain, name##_t(tag(me)), next);                 \
+  shmemg_ctx_##name##_p(ctx, &s->field.context, name##_t(~tag(me)), target)
+    PUT_PAIR(u8, uint8);
+    PUT_PAIR(u16, uint16);
+    PUT_PAIR(u32, uint32);
+    PUT_PAIR(u64, uint64);
+#undef PUT_PAIR
+    shmemg_quiet();
+    shmemg_ctx_quiet(ctx);
+
     shmemg_putmem(s->target, s->source, 7, next);
     shmemg_quiet();
     shmemg_getmem_nbi(s->result, s->target, 7, next);
@@ -199,6 +226,21 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
     s->final_store = me + 1;
     if (shmemg_sync_all() || shmemg_int_g(&s->final_store, prev) != prev + 1)
       error |= 64;
+
+#define CHECK_PAIR(field, name)                                                \
+  if (s->field.left != 1 || s->field.middle != 2 || s->field.right != 3 ||     \
+      s->field.plain != name##_t(tag(prev)) ||                                 \
+      s->field.context != name##_t(~tag(prev)) ||                              \
+      shmemg_##name##_g(&s->field.context, next) != name##_t(~tag(me)) ||      \
+      shmemg_ctx_##name##_g(ctx, &s->field.plain, target) !=                   \
+          name##_t(tag(me))) {                                                 \
+    error |= 4;                                                                \
+  }
+    CHECK_PAIR(u8, uint8);
+    CHECK_PAIR(u16, uint16);
+    CHECK_PAIR(u32, uint32);
+    CHECK_PAIR(u64, uint64);
+#undef CHECK_PAIR
   }
   __syncthreads();
   if (shmemg_uint64_atomic_fetch(&s->bits, me) != 13)
