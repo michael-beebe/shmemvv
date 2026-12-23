@@ -266,10 +266,11 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
     if (s->prior != atomic_start)
       error |= 256;
 
-    // A comparison differing only in bit 63 must leave the sum unchanged.
+    // Both halves of the comparison must matter, even in a two-PE run.
     constexpr uint64_t sum = atomic_start + increment;
-    shmemg_uint64_atomic_compare_swap_nbi(&s->prior, &s->bits, sum ^ high_bit,
-                                          9, next);
+    uint64_t mismatch = sum ^ (me % 2 ? 2 : high_bit);
+    shmemg_uint64_atomic_compare_swap_nbi(&s->prior, &s->bits, mismatch, 9,
+                                          next);
     shmemg_quiet();
     if (s->prior != sum)
       error |= 256;
