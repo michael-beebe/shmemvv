@@ -17,11 +17,34 @@ namespace {
 constexpr int threads = 128;
 constexpr int bytes = 1031;
 
+SHMEMG_DEVICE uint64_t tag(int pe) {
+  uint64_t value = 0xf1e2d3c4b5a69788ULL ^ (pe / 2);
+  return pe % 2 ? value ^ 0x8080808080808080ULL : value;
+}
+
+// Guard both PUT destinations against stores wider than one element.
+template <typename T> struct Scalars {
+  T left, plain, middle, context, right;
+
+  SHMEMG_DEVICE void init(int prev) {
+    *this = {1, T(~tag(prev)), 2, T(tag(prev)), 3};
+  }
+
+  SHMEMG_DEVICE bool received(int prev) const {
+    return left == 1 && middle == 2 && right == 3 && plain == T(tag(prev)) &&
+           context == T(~tag(prev));
+  }
+};
+
 struct State {
   unsigned char source[bytes], target[bytes], result[bytes], payload[bytes];
   unsigned char group_payload[17];
   int scalar, flag, group_flag, thread_flag, exchanged, old_value;
   int initial, group_store, team_store, final_store;
+  Scalars<uint8_t> u8;
+  Scalars<uint16_t> u16;
+  Scalars<uint32_t> u32;
+  Scalars<uint64_t> u64;
   uint64_t signal, additions, counter, prior, bits, tickets;
   unsigned seen[threads];
   unsigned errors[threads];
@@ -47,6 +70,10 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
     s->signal = 11;
     s->additions = 5;
     s->initial = me + 1;
+    s->u8.init(prev);
+    s->u16.init(prev);
+    s->u32.init(prev);
+    s->u64.init(prev);
   }
   __syncthreads();
   if (shmemg_sync_all_tg())
@@ -67,6 +94,30 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
     shmemg_quiet();
     if (shmemg_int_g(&s->scalar, next) != me + 1)
       error |= 4;
+
+    uint64_t value = tag(me);
+    shmemg_ctx_uint8_p(ctx, &s->u8.context, uint8_t(~value), target);
+    shmemg_ctx_uint16_p(ctx, &s->u16.context, uint16_t(~value), target);
+    shmemg_ctx_uint32_p(ctx, &s->u32.context, uint32_t(~value), target);
+    shmemg_ctx_uint64_p(ctx, &s->u64.context, ~value, target);
+    shmemg_ctx_quiet(ctx);
+    if (shmemg_uint8_g(&s->u8.context, next) != uint8_t(~value) ||
+        shmemg_uint16_g(&s->u16.context, next) != uint16_t(~value) ||
+        shmemg_uint32_g(&s->u32.context, next) != uint32_t(~value) ||
+        shmemg_uint64_g(&s->u64.context, next) != ~value)
+      error |= 4;
+
+    shmemg_uint8_p(&s->u8.plain, uint8_t(value), next);
+    shmemg_uint16_p(&s->u16.plain, uint16_t(value), next);
+    shmemg_uint32_p(&s->u32.plain, uint32_t(value), next);
+    shmemg_uint64_p(&s->u64.plain, value, next);
+    shmemg_quiet();
+    if (shmemg_ctx_uint8_g(ctx, &s->u8.plain, target) != uint8_t(value) ||
+        shmemg_ctx_uint16_g(ctx, &s->u16.plain, target) != uint16_t(value) ||
+        shmemg_ctx_uint32_g(ctx, &s->u32.plain, target) != uint32_t(value) ||
+        shmemg_ctx_uint64_g(ctx, &s->u64.plain, target) != value)
+      error |= 4;
+
     shmemg_putmem(s->target, s->source, 7, next);
     shmemg_quiet();
     shmemg_getmem_nbi(s->result, s->target, 7, next);
@@ -199,6 +250,10 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
     s->final_store = me + 1;
     if (shmemg_sync_all() || shmemg_int_g(&s->final_store, prev) != prev + 1)
       error |= 64;
+
+    if (!s->u8.received(prev) || !s->u16.received(prev) ||
+        !s->u32.received(prev) || !s->u64.received(prev))
+      error |= 4;
   }
   __syncthreads();
   if (shmemg_uint64_atomic_fetch(&s->bits, me) != 13)
