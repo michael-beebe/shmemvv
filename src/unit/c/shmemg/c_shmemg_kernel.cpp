@@ -194,8 +194,11 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
       error |= 16;
   shmemg_ctx_quiet_tg(ctx);
   __syncthreads();
-  // The delivered signal is stable. Compare it against a one-bit mismatch.
+  // Check both an exact match and a one-bit mismatch on the stable signal.
   uint64_t mismatch = tag(prev) ^ mismatch_bit;
+  if (shmemg_signal_wait_until_tg(&s->signal, SHMEM_CMP_EQ, tag(prev)) !=
+      tag(prev))
+    error |= 16;
   if (shmemg_signal_wait_until_tg(&s->signal, SHMEM_CMP_NE, mismatch) !=
       tag(prev))
     error |= 16;
@@ -210,6 +213,9 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
         s->group_payload[id] != pattern(prev, id))
       error |= 32;
     shmemg_quiet_htg();
+    if (shmemg_signal_wait_until_htg(&s->signal, SHMEM_CMP_EQ, tag(prev)) !=
+        tag(prev))
+      error |= 16;
     if (shmemg_signal_wait_until_htg(&s->signal, SHMEM_CMP_NE, mismatch) !=
         tag(prev))
       error |= 16;
