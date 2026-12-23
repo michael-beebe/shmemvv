@@ -186,22 +186,25 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
   // Observe delivery before quiet, a barrier or kernel exit can mask it.
   shmemg_ctx_putmem_signal_nbi_tg(ctx, s->payload, s->source, bytes, &s->signal,
                                   tag(me), SHMEM_SIGNAL_SET, target);
-  if (shmemg_signal_wait_until_tg(&s->signal, SHMEM_CMP_NE, ~tag(prev)) !=
-      tag(prev))
+  uint64_t received =
+      shmemg_signal_wait_until_tg(&s->signal, SHMEM_CMP_NE, ~tag(prev));
+  if (received != tag(prev))
     error |= 16;
   for (int i = id; i < bytes; i += threads)
     if (s->payload[i] != pattern(prev, i))
       error |= 16;
   shmemg_ctx_quiet_tg(ctx);
-  __syncthreads();
-  // Check both an exact match and a one-bit mismatch on the stable signal.
+  // No further SET can repair a wrong value. Keep both groups uniform.
+  bool valid_set = __syncthreads_and(received == tag(prev));
   uint64_t mismatch = tag(prev) ^ mismatch_bit;
-  if (shmemg_signal_wait_until_tg(&s->signal, SHMEM_CMP_EQ, tag(prev)) !=
-      tag(prev))
-    error |= 16;
-  if (shmemg_signal_wait_until_tg(&s->signal, SHMEM_CMP_NE, mismatch) !=
-      tag(prev))
-    error |= 16;
+  if (valid_set) {
+    if (shmemg_signal_wait_until_tg(&s->signal, SHMEM_CMP_EQ, tag(prev)) !=
+        tag(prev))
+      error |= 16;
+    if (shmemg_signal_wait_until_tg(&s->signal, SHMEM_CMP_NE, mismatch) !=
+        tag(prev))
+      error |= 16;
+  }
   if (id < warpSize) {
     shmemg_putmem_signal_htg(s->group_payload, s->source,
                              sizeof(s->group_payload), &s->additions, increment,
@@ -213,12 +216,14 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
         s->group_payload[id] != pattern(prev, id))
       error |= 32;
     shmemg_quiet_htg();
-    if (shmemg_signal_wait_until_htg(&s->signal, SHMEM_CMP_EQ, tag(prev)) !=
-        tag(prev))
-      error |= 16;
-    if (shmemg_signal_wait_until_htg(&s->signal, SHMEM_CMP_NE, mismatch) !=
-        tag(prev))
-      error |= 16;
+    if (valid_set) {
+      if (shmemg_signal_wait_until_htg(&s->signal, SHMEM_CMP_EQ, tag(prev)) !=
+          tag(prev))
+        error |= 16;
+      if (shmemg_signal_wait_until_htg(&s->signal, SHMEM_CMP_NE, mismatch) !=
+          tag(prev))
+        error |= 16;
+    }
     if (!id)
       s->group_store = me + 1;
     if (shmemg_team_sync_htg(SHMEM_DEVICE_TEAM_SHARED))
