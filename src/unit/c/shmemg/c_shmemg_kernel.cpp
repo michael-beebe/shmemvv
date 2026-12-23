@@ -204,6 +204,9 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
         s->group_payload[id] != pattern(prev, id))
       error |= 32;
     shmemg_quiet_htg();
+    if (shmemg_signal_wait_until_htg(&s->signal, SHMEM_CMP_NE, before_set) !=
+        tag(prev))
+      error |= 16;
     if (!id)
       s->group_store = me + 1;
     if (shmemg_team_sync_htg(SHMEM_DEVICE_TEAM_SHARED))
