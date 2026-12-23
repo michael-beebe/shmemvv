@@ -22,7 +22,8 @@ constexpr uint64_t signal_start = 0x12345678fffffffeULL;
 constexpr uint64_t atomic_start = 0x23456789fffffffdULL;
 constexpr uint64_t increment = 0x8000000100000007ULL;
 constexpr uint64_t high_bit = 1ULL << 63;
-constexpr uint64_t repeated = 0x1111111111111111ULL;
+// Spread each four-bit pattern asymmetrically so byte/word swaps are visible.
+constexpr uint64_t nibbles = 0x1010011101011011ULL;
 
 SHMEMG_DEVICE uint64_t tag(int pe) {
   uint64_t value = 0xf1e2d3c4b5a69788ULL ^ (pe / 2);
@@ -96,6 +97,9 @@ SHMEMG_DEVICE unsigned batched_rma(State *s, int me, int prev, int next) {
 __global__ void exercise(State *s, int me, int size, int shared_peer,
                          shmem_team_t team, shmem_ctx_t ctx, int target) {
   int id = threadIdx.x, next = (me + 1) % size, prev = me ? me - 1 : size - 1;
+  // SET changes only the high or low word, so wait must compare both.
+  uint64_t before_set =
+      tag(prev) ^ (me % 2 ? 0x00000000ffffffffULL : 0xffffffff00000000ULL);
   unsigned error = 0;
   if (shmemg_my_pe() != me || shmemg_n_pes() != size)
     error |= 1;
@@ -106,7 +110,7 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
     s->old_value = 17;
     s->bits = atomic_start;
     s->exchanged = 7;
-    s->signal = 11;
+    s->signal = before_set;
     s->additions = signal_start;
     s->initial = me + 1;
     s->u8.init(prev);
@@ -181,7 +185,8 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
   // Observe delivery before quiet, a barrier or kernel exit can mask it.
   shmemg_ctx_putmem_signal_nbi_tg(ctx, s->payload, s->source, bytes, &s->signal,
                                   tag(me), SHMEM_SIGNAL_SET, target);
-  if (shmemg_signal_wait_until_tg(&s->signal, SHMEM_CMP_NE, 11) != tag(prev))
+  if (shmemg_signal_wait_until_tg(&s->signal, SHMEM_CMP_NE, before_set) !=
+      tag(prev))
     error |= 16;
   for (int i = id; i < bytes; i += threads)
     if (s->payload[i] != pattern(prev, i))
@@ -281,23 +286,23 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
     if (s->prior != sum)
       error |= 256;
 
-    if (shmemg_uint64_atomic_compare_swap(&s->bits, tag(me), 7 * repeated,
+    if (shmemg_uint64_atomic_compare_swap(&s->bits, tag(me), 7 * nibbles,
                                           next) != tag(me))
       error |= 256;
-    if (shmemg_uint64_atomic_compare_swap(&s->bits, (7 * repeated) ^ 2, 9,
-                                          next) != 7 * repeated)
+    if (shmemg_uint64_atomic_compare_swap(&s->bits, (7 * nibbles) ^ 2, 9,
+                                          next) != 7 * nibbles)
       error |= 256;
-    if (shmemg_uint64_atomic_compare_swap(&s->bits, (7 * repeated) ^ high_bit,
-                                          9, next) != 7 * repeated)
+    if (shmemg_uint64_atomic_compare_swap(&s->bits, (7 * nibbles) ^ high_bit, 9,
+                                          next) != 7 * nibbles)
       error |= 256;
-    if (shmemg_uint64_atomic_fetch_and(&s->bits, 11 * repeated, next) !=
-        7 * repeated)
+    if (shmemg_uint64_atomic_fetch_and(&s->bits, 11 * nibbles, next) !=
+        7 * nibbles)
       error |= 256;
-    if (shmemg_uint64_atomic_fetch_or(&s->bits, 9 * repeated, next) !=
-        3 * repeated)
+    if (shmemg_uint64_atomic_fetch_or(&s->bits, 9 * nibbles, next) !=
+        3 * nibbles)
       error |= 256;
-    if (shmemg_uint64_atomic_fetch_xor(&s->bits, 6 * repeated, next) !=
-        11 * repeated)
+    if (shmemg_uint64_atomic_fetch_xor(&s->bits, 6 * nibbles, next) !=
+        11 * nibbles)
       error |= 256;
     shmemg_int_atomic_swap_nbi(&s->old_value, &s->exchanged, -2, next);
     shmemg_quiet();
@@ -323,7 +328,7 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
       error |= 4;
   }
   __syncthreads();
-  if (shmemg_uint64_atomic_fetch(&s->bits, me) != 13 * repeated)
+  if (shmemg_uint64_atomic_fetch(&s->bits, me) != 13 * nibbles)
     error |= 256;
   uint64_t expected = me == 0 ? uint64_t(size) * threads : 0;
   if (shmemg_uint64_atomic_fetch(&s->counter, 0) != uint64_t(size) * threads ||
