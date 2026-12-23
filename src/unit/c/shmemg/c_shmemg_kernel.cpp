@@ -19,11 +19,13 @@ constexpr int bytes = 1031;
 constexpr int batch = 16;
 // Both additions carry from the low word into the high word.
 constexpr uint64_t signal_start = 0x12345678fffffffeULL;
-constexpr uint64_t atomic_start = 0x23456789fffffffdULL;
 constexpr uint64_t increment = 0x8000000100000007ULL;
-constexpr uint64_t high_bit = 1ULL << 63;
 // Spread each four-bit pattern asymmetrically so byte/word swaps are visible.
 constexpr uint64_t nibbles = 0x1010011101011011ULL;
+
+SHMEMG_DEVICE uint64_t atomic_start(int pe) {
+  return 0x23456789fffffffdULL ^ (uint64_t(pe) << 32);
+}
 
 SHMEMG_DEVICE uint64_t tag(int pe) {
   uint64_t value = 0xf1e2d3c4b5a69788ULL ^ (pe / 2);
@@ -97,9 +99,8 @@ SHMEMG_DEVICE unsigned batched_rma(State *s, int me, int prev, int next) {
 __global__ void exercise(State *s, int me, int size, int shared_peer,
                          shmem_team_t team, shmem_ctx_t ctx, int target) {
   int id = threadIdx.x, next = (me + 1) % size, prev = me ? me - 1 : size - 1;
-  // SET changes only the high or low word, so wait must compare both.
-  uint64_t before_set =
-      tag(prev) ^ (me % 2 ? 0x00000000ffffffffULL : 0xffffffff00000000ULL);
+  // Exercise both halves of 64-bit comparisons even with just two PEs.
+  uint64_t mismatch_bit = me % 2 ? 2 : 1ULL << 63;
   unsigned error = 0;
   if (shmemg_my_pe() != me || shmemg_n_pes() != size)
     error |= 1;
@@ -108,9 +109,9 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
   if (!id) {
     s->prior = UINT64_MAX;
     s->old_value = 17;
-    s->bits = atomic_start;
+    s->bits = atomic_start(me);
     s->exchanged = 7;
-    s->signal = before_set;
+    s->signal = ~tag(prev);
     s->additions = signal_start;
     s->initial = me + 1;
     s->u8.init(prev);
@@ -185,7 +186,7 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
   // Observe delivery before quiet, a barrier or kernel exit can mask it.
   shmemg_ctx_putmem_signal_nbi_tg(ctx, s->payload, s->source, bytes, &s->signal,
                                   tag(me), SHMEM_SIGNAL_SET, target);
-  if (shmemg_signal_wait_until_tg(&s->signal, SHMEM_CMP_NE, before_set) !=
+  if (shmemg_signal_wait_until_tg(&s->signal, SHMEM_CMP_NE, ~tag(prev)) !=
       tag(prev))
     error |= 16;
   for (int i = id; i < bytes; i += threads)
@@ -193,6 +194,11 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
       error |= 16;
   shmemg_ctx_quiet_tg(ctx);
   __syncthreads();
+  // The delivered signal is stable. Compare it against a one-bit mismatch.
+  uint64_t mismatch = tag(prev) ^ mismatch_bit;
+  if (shmemg_signal_wait_until_tg(&s->signal, SHMEM_CMP_NE, mismatch) !=
+      tag(prev))
+    error |= 16;
   if (id < warpSize) {
     shmemg_putmem_signal_htg(s->group_payload, s->source,
                              sizeof(s->group_payload), &s->additions, increment,
@@ -204,7 +210,7 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
         s->group_payload[id] != pattern(prev, id))
       error |= 32;
     shmemg_quiet_htg();
-    if (shmemg_signal_wait_until_htg(&s->signal, SHMEM_CMP_NE, before_set) !=
+    if (shmemg_signal_wait_until_htg(&s->signal, SHMEM_CMP_NE, mismatch) !=
         tag(prev))
       error |= 16;
     if (!id)
@@ -224,6 +230,8 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
   if (shmemg_signal_fetch(&s->additions) != signal_start + increment)
     error |= 32;
   if (id == 0) {
+    if (shmemg_signal_fetch(&s->signal) != tag(prev))
+      error |= 16;
     shmemg_int_atomic_set(&s->flag, me + 1, next);
     shmemg_quiet();
   }
@@ -271,14 +279,12 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
     shmemg_ctx_uint64_atomic_fetch_add_nbi(ctx, &s->prior, &s->bits, increment,
                                            target);
     shmemg_ctx_quiet(ctx);
-    if (s->prior != atomic_start)
+    if (s->prior != atomic_start(next))
       error |= 256;
 
-    // Both halves of the comparison must matter, even in a two-PE run.
-    constexpr uint64_t sum = atomic_start + increment;
-    uint64_t mismatch = sum ^ (me % 2 ? 2 : high_bit);
-    shmemg_uint64_atomic_compare_swap_nbi(&s->prior, &s->bits, mismatch, 9,
-                                          next);
+    uint64_t sum = atomic_start(next) + increment;
+    shmemg_uint64_atomic_compare_swap_nbi(&s->prior, &s->bits,
+                                          sum ^ mismatch_bit, 9, next);
     shmemg_quiet();
     if (s->prior != sum)
       error |= 256;
@@ -292,11 +298,8 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
     if (shmemg_uint64_atomic_compare_swap(&s->bits, tag(me), 7 * nibbles,
                                           next) != tag(me))
       error |= 256;
-    if (shmemg_uint64_atomic_compare_swap(&s->bits, (7 * nibbles) ^ 2, 9,
-                                          next) != 7 * nibbles)
-      error |= 256;
-    if (shmemg_uint64_atomic_compare_swap(&s->bits, (7 * nibbles) ^ high_bit, 9,
-                                          next) != 7 * nibbles)
+    if (shmemg_uint64_atomic_compare_swap(
+            &s->bits, (7 * nibbles) ^ mismatch_bit, 9, next) != 7 * nibbles)
       error |= 256;
     if (shmemg_uint64_atomic_fetch_and(&s->bits, 11 * nibbles, next) !=
         7 * nibbles)
