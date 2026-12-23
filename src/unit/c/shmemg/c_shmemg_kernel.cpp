@@ -17,9 +17,23 @@ namespace {
 constexpr int threads = 128;
 constexpr int bytes = 1031;
 
+SHMEMG_DEVICE uint64_t tag(int pe) {
+  uint64_t value = 0xf1e2d3c4b5a69788ULL ^ (pe / 2);
+  return pe % 2 ? value ^ 0x8080808080808080ULL : value;
+}
+
 // Guard both PUT destinations against stores wider than one element.
 template <typename T> struct Scalars {
   T left, plain, middle, context, right;
+
+  SHMEMG_DEVICE void init(int prev) {
+    *this = {1, T(~tag(prev)), 2, T(tag(prev)), 3};
+  }
+
+  SHMEMG_DEVICE bool received(int prev) const {
+    return left == 1 && middle == 2 && right == 3 && plain == T(tag(prev)) &&
+           context == T(~tag(prev));
+  }
 };
 
 struct State {
@@ -40,8 +54,6 @@ SHMEMG_DEVICE unsigned char pattern(int pe, int i) {
   return static_cast<unsigned char>(17u * pe + 3u * i + 1u);
 }
 
-SHMEMG_DEVICE uint64_t tag(int pe) { return 0xf1e2d3c4b5a69788ULL ^ pe; }
-
 __global__ void exercise(State *s, int me, int size, int shared_peer,
                          shmem_team_t team, shmem_ctx_t ctx, int target) {
   int id = threadIdx.x, next = (me + 1) % size, prev = me ? me - 1 : size - 1;
@@ -58,10 +70,10 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
     s->signal = 11;
     s->additions = 5;
     s->initial = me + 1;
-    s->u8 = {1, 0, 2, 0, 3};
-    s->u16 = {1, 0, 2, 0, 3};
-    s->u32 = {1, 0, 2, 0, 3};
-    s->u64 = {1, 0, 2, 0, 3};
+    s->u8.init(prev);
+    s->u16.init(prev);
+    s->u32.init(prev);
+    s->u64.init(prev);
   }
   __syncthreads();
   if (shmemg_sync_all_tg())
@@ -93,6 +105,18 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
 #undef PUT_PAIR
     shmemg_quiet();
     shmemg_ctx_quiet(ctx);
+
+#define CHECK_PAIR(field, name)                                                \
+  if (shmemg_##name##_g(&s->field.context, next) != name##_t(~tag(me)) ||      \
+      shmemg_ctx_##name##_g(ctx, &s->field.plain, target) !=                   \
+          name##_t(tag(me))) {                                                 \
+    error |= 4;                                                                \
+  }
+    CHECK_PAIR(u8, uint8);
+    CHECK_PAIR(u16, uint16);
+    CHECK_PAIR(u32, uint32);
+    CHECK_PAIR(u64, uint64);
+#undef CHECK_PAIR
 
     shmemg_putmem(s->target, s->source, 7, next);
     shmemg_quiet();
@@ -227,20 +251,9 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
     if (shmemg_sync_all() || shmemg_int_g(&s->final_store, prev) != prev + 1)
       error |= 64;
 
-#define CHECK_PAIR(field, name)                                                \
-  if (s->field.left != 1 || s->field.middle != 2 || s->field.right != 3 ||     \
-      s->field.plain != name##_t(tag(prev)) ||                                 \
-      s->field.context != name##_t(~tag(prev)) ||                              \
-      shmemg_##name##_g(&s->field.context, next) != name##_t(~tag(me)) ||      \
-      shmemg_ctx_##name##_g(ctx, &s->field.plain, target) !=                   \
-          name##_t(tag(me))) {                                                 \
-    error |= 4;                                                                \
-  }
-    CHECK_PAIR(u8, uint8);
-    CHECK_PAIR(u16, uint16);
-    CHECK_PAIR(u32, uint32);
-    CHECK_PAIR(u64, uint64);
-#undef CHECK_PAIR
+    if (!s->u8.received(prev) || !s->u16.received(prev) ||
+        !s->u32.received(prev) || !s->u64.received(prev))
+      error |= 4;
   }
   __syncthreads();
   if (shmemg_uint64_atomic_fetch(&s->bits, me) != 13)
