@@ -95,28 +95,28 @@ __global__ void exercise(State *s, int me, int size, int shared_peer,
     if (shmemg_int_g(&s->scalar, next) != me + 1)
       error |= 4;
 
-#define PUT_PAIR(field, name)                                                  \
-  shmemg_##name##_p(&s->field.plain, name##_t(tag(me)), next);                 \
-  shmemg_ctx_##name##_p(ctx, &s->field.context, name##_t(~tag(me)), target)
-    PUT_PAIR(u8, uint8);
-    PUT_PAIR(u16, uint16);
-    PUT_PAIR(u32, uint32);
-    PUT_PAIR(u64, uint64);
-#undef PUT_PAIR
-    shmemg_quiet();
+    uint64_t value = tag(me);
+    shmemg_ctx_uint8_p(ctx, &s->u8.context, uint8_t(~value), target);
+    shmemg_ctx_uint16_p(ctx, &s->u16.context, uint16_t(~value), target);
+    shmemg_ctx_uint32_p(ctx, &s->u32.context, uint32_t(~value), target);
+    shmemg_ctx_uint64_p(ctx, &s->u64.context, ~value, target);
     shmemg_ctx_quiet(ctx);
+    if (shmemg_uint8_g(&s->u8.context, next) != uint8_t(~value) ||
+        shmemg_uint16_g(&s->u16.context, next) != uint16_t(~value) ||
+        shmemg_uint32_g(&s->u32.context, next) != uint32_t(~value) ||
+        shmemg_uint64_g(&s->u64.context, next) != ~value)
+      error |= 4;
 
-#define CHECK_PAIR(field, name)                                                \
-  if (shmemg_##name##_g(&s->field.context, next) != name##_t(~tag(me)) ||      \
-      shmemg_ctx_##name##_g(ctx, &s->field.plain, target) !=                   \
-          name##_t(tag(me))) {                                                 \
-    error |= 4;                                                                \
-  }
-    CHECK_PAIR(u8, uint8);
-    CHECK_PAIR(u16, uint16);
-    CHECK_PAIR(u32, uint32);
-    CHECK_PAIR(u64, uint64);
-#undef CHECK_PAIR
+    shmemg_uint8_p(&s->u8.plain, uint8_t(value), next);
+    shmemg_uint16_p(&s->u16.plain, uint16_t(value), next);
+    shmemg_uint32_p(&s->u32.plain, uint32_t(value), next);
+    shmemg_uint64_p(&s->u64.plain, value, next);
+    shmemg_quiet();
+    if (shmemg_ctx_uint8_g(ctx, &s->u8.plain, target) != uint8_t(value) ||
+        shmemg_ctx_uint16_g(ctx, &s->u16.plain, target) != uint16_t(value) ||
+        shmemg_ctx_uint32_g(ctx, &s->u32.plain, target) != uint32_t(value) ||
+        shmemg_ctx_uint64_g(ctx, &s->u64.plain, target) != value)
+      error |= 4;
 
     shmemg_putmem(s->target, s->source, 7, next);
     shmemg_quiet();
